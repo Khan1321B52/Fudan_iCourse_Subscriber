@@ -60,7 +60,7 @@ class SummarizerRetryTests(unittest.TestCase):
             summary, model_used = summarizer.summarize("测试课程", "课程正文")
 
             self.assertEqual(summary, "ok")
-            self.assertEqual(model_used, "modelscope/deepseek-ai/DeepSeek-V4.1-Flash-1017")
+            self.assertEqual(model_used, "modelscope/deepseek-ai/DeepSeek-V4.1-Flash-1214")
             self.assertEqual(create.call_count, 3)
             self.assertEqual([c.args[0] for c in sleep_mock.call_args_list], [15.0, 30.0])
 
@@ -121,7 +121,7 @@ class SummarizerRetryTests(unittest.TestCase):
         )
         empty_choices = SimpleNamespace(choices=[], usage=None)
 
-        for side_effect in ([bad_req] * 3, [empty_choices] * 3):
+        for side_effect in ([bad_req] * 2, [empty_choices] * 2):
             with self.subTest(side_effect=side_effect[0]):
                 with (
                     patch("src.ai.summarizer.OpenAI") as openai_cls,
@@ -138,7 +138,7 @@ class SummarizerRetryTests(unittest.TestCase):
                     with self.assertRaisesRegex(RuntimeError, "All LLM models failed"):
                         summarizer.summarize("测试课程", "课程正文")
 
-                    self.assertEqual(create.call_count, 3)
+                    self.assertEqual(create.call_count, 2)
                     sleep_mock.assert_not_called()
 
     def test_exhausting_retries_raises_runtime_error(self):
@@ -159,10 +159,10 @@ class SummarizerRetryTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "All LLM models failed"):
                 summarizer.summarize("测试课程", "课程正文")
 
-            self.assertEqual(create.call_count, 9)
+            self.assertEqual(create.call_count, 6)
             self.assertEqual(
                 [c.args[0] for c in sleep_mock.call_args_list],
-                [10.0, 20.0, 10.0, 20.0, 10.0, 20.0],
+                [10.0, 20.0, 10.0, 20.0],
             )
 
     def test_falls_back_to_next_model_after_exhausting_retries(self):
@@ -183,7 +183,7 @@ class SummarizerRetryTests(unittest.TestCase):
             summary, model_used = summarizer.summarize("测试课程", "课程正文")
 
             self.assertEqual(summary, "fallback-ok")
-            self.assertEqual(model_used, "modelscope/deepseek-ai/DeepSeek-V4.1-Flash-1214")
+            self.assertEqual(model_used, "modelscope/deepseek-ai/DeepSeek-V4.1-Flash-1017")
             self.assertEqual(create.call_count, 4)
             self.assertEqual([c.args[0] for c in sleep_mock.call_args_list], [10.0, 20.0])
 
@@ -192,9 +192,8 @@ class SummarizerRetryTests(unittest.TestCase):
         self.assertEqual(
             models,
             [
-                "deepseek-ai/DeepSeek-V4.1-Flash-1017",
                 "deepseek-ai/DeepSeek-V4.1-Flash-1214",
-                "deepseek-ai/DeepSeek-V4.1-Flash",
+                "deepseek-ai/DeepSeek-V4.1-Flash-1017",
             ],
         )
         self.assertEqual(config.LLM_MAX_RETRIES, 2)
