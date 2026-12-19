@@ -1,8 +1,19 @@
 """LLM-based course lecture summarization via ModelScope API."""
 
+import math
+import random
 import time
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 
-from openai import OpenAI
+from openai import (
+    APIConnectionError,
+    APIStatusError,
+    APITimeoutError,
+    InternalServerError,
+    OpenAI,
+    RateLimitError,
+)
 
 from src.runtime import config
 
@@ -67,24 +78,105 @@ SYSTEM_PROMPT= r"""你是一个专业的课程助教。你的任务是根据用�
    - 同时，需要注意的是，由于该平台以屏幕截图的方式记录ppt，因此，尽管我们提供的ocr版本已经尽最大努力进行了清洗，你收到的ppt仍然可能有无关网页、导航栏、桌面或系统页面等无关噪音。这些噪音不应被用于课程内容的总结。
    - 输出仍按之前的格式要求，不要保留时间戳标签，只把这些信息当作上下文辅助理解，不用说哪些来自转写哪些来自ppt，自然地合并录音转写和ppt中的知识，生成高质量笔记。"""
 
+def _is_retryable_error(exc: Exception) -> bool:
+    """Return True for transient LLM API errors worth retrying with backoff."""
+    if isinstance(
+        exc,
+        (RateLimitError, APITimeoutError, APIConnectionError, InternalServerError),
+    ):
+        return True
+    if isinstance(exc, APIStatusError):
+        status = getattr(exc, "status_code", None)
+        return status in (408, 429) or (isinstance(status, int) and status >= 500)
+    return False
+
+
+def _parse_retry_after(exc: Exception) -> float | None:
+    """Parse HTTP Retry-After header (seconds or HTTP-date) if present."""
+    response = getattr(exc, "response", None)
+    headers = getattr(response, "headers", None)
+    if not headers:
+        return None
+    raw = headers.get("retry-after")
+    if raw is None:
+        raw = headers.get("Retry-After")
+    if raw is None:
+        return None
+    raw = str(raw).strip()
+    if not raw:
+        return None
+    try:
+        seconds = float(raw)
+        if math.isfinite(seconds):
+            return max(0.0, seconds)
+    except ValueError:
+        pass
+    try:
+        dt = parsedate_to_datetime(raw)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return max(0.0, (dt - datetime.now(timezone.utc)).total_seconds())
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
+def _compute_backoff(
+    attempt: int,
+    base_delay: float,
+    max_delay: float,
+    exc: Exception,
+) -> float:
+    """Compute exponential backoff with jitter, honoring Retry-After up to max_delay."""
+    exp_delay = min(max_delay, base_delay * (2 ** attempt))
+    jitter = random.uniform(0.0, exp_delay * 0.25)
+    delay = min(max_delay, exp_delay + jitter)
+    retry_after = _parse_retry_after(exc)
+    if retry_after is not None:
+        delay = min(max_delay, max(delay, retry_after))
+    return delay
+
+
 class Summarizer:
     """Course lecture summarizer with multi-provider fallback.
 
     Iterates config.MODEL_PROVIDERS in declared order. Within each provider,
-    tries each model in declared order. Returns the first successful result.
-    Setting only DASHSCOPE_API_KEY still works because the default
-    MODEL_PROVIDERS list ships a modelscope entry that reads it.
+    tries each model in declared order, retrying transient errors (429 / 5xx /
+    timeout / connection) with exponential backoff. Returns the first
+    successful result. Setting only DASHSCOPE_API_KEY still works because the
+    default MODEL_PROVIDERS list ships a modelscope entry that reads it.
     """
 
-    def __init__(self):
+    def __init__(
+        self,
+        max_retries: int | None = None,
+        retry_base_delay: float | None = None,
+        retry_max_delay: float | None = None,
+    ):
         self.providers = config.resolve_model_providers()
         if not self.providers:
             raise ValueError(
                 "No model provider available. "
                 "Set at least one provider's API key (e.g. DASHSCOPE_API_KEY)."
             )
+        self.max_retries = (
+            config.LLM_MAX_RETRIES if max_retries is None else max(0, int(max_retries))
+        )
+        self.retry_base_delay = (
+            config.LLM_RETRY_BASE_DELAY
+            if retry_base_delay is None
+            else max(0.0, float(retry_base_delay))
+        )
+        self.retry_max_delay = (
+            config.LLM_RETRY_MAX_DELAY
+            if retry_max_delay is None
+            else max(self.retry_base_delay, float(retry_max_delay))
+        )
         self._clients = {
-            p["name"]: OpenAI(api_key=p["api_key"], base_url=p["base_url"])
+            p["name"]: OpenAI(
+                api_key=p["api_key"],
+                base_url=p["base_url"],
+                max_retries=0,
+            )
             for p in self.providers
         }
 
@@ -142,17 +234,40 @@ class Summarizer:
             return ("（内容为空）", "")
 
         errors = []
+        max_attempts = 1 + max(0, self.max_retries)
         for provider in self.providers:
             client = self._clients[provider["name"]]
             for model in provider["models"]:
                 model_id = f"{provider['name']}/{model}"
-                try:
-                    result = self._call_llm(client, model, title, content)
-                    return (result, model_id)
-                except Exception as e:
-                    print(f"[Summarizer] {model_id} failed: "
-                          f"{type(e).__name__}: {e}")
-                    errors.append(f"{model_id}: {e}")
+                for attempt in range(max_attempts):
+                    try:
+                        result = self._call_llm(client, model, title, content)
+                        return (result, model_id)
+                    except Exception as e:
+                        if _is_retryable_error(e) and attempt + 1 < max_attempts:
+                            wait = _compute_backoff(
+                                attempt,
+                                self.retry_base_delay,
+                                self.retry_max_delay,
+                                e,
+                            )
+                            print(
+                                f"[Summarizer] {model_id} transient error "
+                                f"(attempt {attempt + 1}/{max_attempts}): "
+                                f"{type(e).__name__}: {e}; "
+                                f"retrying in {wait:.1f}s...",
+                                flush=True,
+                            )
+                            time.sleep(wait)
+                            continue
+                        print(
+                            f"[Summarizer] {model_id} failed "
+                            f"(attempt {attempt + 1}/{max_attempts}): "
+                            f"{type(e).__name__}: {e}",
+                            flush=True,
+                        )
+                        errors.append(f"{model_id}: {e}")
+                        break
 
         raise RuntimeError(
             "All LLM models failed:\n" + "\n".join(errors)
