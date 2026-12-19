@@ -60,7 +60,7 @@ class SummarizerRetryTests(unittest.TestCase):
             summary, model_used = summarizer.summarize("测试课程", "课程正文")
 
             self.assertEqual(summary, "ok")
-            self.assertEqual(model_used, "modelscope/deepseek-ai/DeepSeek-V4.1-Flash-1214")
+            self.assertEqual(model_used, "modelscope/deepseek-ai/DeepSeek-V4.1-Flash-1017")
             self.assertEqual(create.call_count, 3)
             self.assertEqual([c.args[0] for c in sleep_mock.call_args_list], [15.0, 30.0])
 
@@ -121,7 +121,7 @@ class SummarizerRetryTests(unittest.TestCase):
         )
         empty_choices = SimpleNamespace(choices=[], usage=None)
 
-        for side_effect in ([bad_req], [empty_choices]):
+        for side_effect in ([bad_req] * 3, [empty_choices] * 3):
             with self.subTest(side_effect=side_effect[0]):
                 with (
                     patch("src.ai.summarizer.OpenAI") as openai_cls,
@@ -131,14 +131,14 @@ class SummarizerRetryTests(unittest.TestCase):
                     create.side_effect = side_effect
 
                     summarizer = Summarizer(
-                        max_retries=5,
-                        retry_base_delay=15.0,
-                        retry_max_delay=120.0,
+                        max_retries=2,
+                        retry_base_delay=10.0,
+                        retry_max_delay=60.0,
                     )
                     with self.assertRaisesRegex(RuntimeError, "All LLM models failed"):
                         summarizer.summarize("测试课程", "课程正文")
 
-                    self.assertEqual(create.call_count, 1)
+                    self.assertEqual(create.call_count, 3)
                     sleep_mock.assert_not_called()
 
     def test_exhausting_retries_raises_runtime_error(self):
@@ -155,22 +155,51 @@ class SummarizerRetryTests(unittest.TestCase):
             create = openai_cls.return_value.chat.completions.create
             create.side_effect = err
 
-            summarizer = Summarizer(max_retries=5, retry_base_delay=15.0, retry_max_delay=120.0)
+            summarizer = Summarizer(max_retries=2, retry_base_delay=10.0, retry_max_delay=60.0)
             with self.assertRaisesRegex(RuntimeError, "All LLM models failed"):
                 summarizer.summarize("测试课程", "课程正文")
 
-            self.assertEqual(create.call_count, 6)
+            self.assertEqual(create.call_count, 9)
             self.assertEqual(
                 [c.args[0] for c in sleep_mock.call_args_list],
-                [15.0, 30.0, 60.0, 120.0, 120.0],
+                [10.0, 20.0, 10.0, 20.0, 10.0, 20.0],
             )
+
+    def test_falls_back_to_next_model_after_exhausting_retries(self):
+        err = RateLimitError(
+            "Too many requests.",
+            response=_make_response(429),
+            body={"error": {"message": "Too many requests."}},
+        )
+        with (
+            patch("src.ai.summarizer.OpenAI") as openai_cls,
+            patch("src.ai.summarizer.time.sleep") as sleep_mock,
+            patch("src.ai.summarizer.random.uniform", return_value=0.0),
+        ):
+            create = openai_cls.return_value.chat.completions.create
+            create.side_effect = [err, err, err, _make_ok_completion("fallback-ok")]
+
+            summarizer = Summarizer(max_retries=2, retry_base_delay=10.0, retry_max_delay=60.0)
+            summary, model_used = summarizer.summarize("测试课程", "课程正文")
+
+            self.assertEqual(summary, "fallback-ok")
+            self.assertEqual(model_used, "modelscope/deepseek-ai/DeepSeek-V4.1-Flash-1214")
+            self.assertEqual(create.call_count, 4)
+            self.assertEqual([c.args[0] for c in sleep_mock.call_args_list], [10.0, 20.0])
 
     def test_config_deduplicated_and_exposes_retry_constants(self):
         models = [m for p in config.MODEL_PROVIDERS for m in p["models"]]
-        self.assertEqual(models.count("deepseek-ai/DeepSeek-V4.1-Flash-1214"), 1)
-        self.assertEqual(config.LLM_MAX_RETRIES, 5)
-        self.assertEqual(config.LLM_RETRY_BASE_DELAY, 15.0)
-        self.assertEqual(config.LLM_RETRY_MAX_DELAY, 120.0)
+        self.assertEqual(
+            models,
+            [
+                "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+                "deepseek-ai/DeepSeek-V4.1-Flash-1214",
+                "deepseek-ai/DeepSeek-V4.1-Flash",
+            ],
+        )
+        self.assertEqual(config.LLM_MAX_RETRIES, 2)
+        self.assertEqual(config.LLM_RETRY_BASE_DELAY, 10.0)
+        self.assertEqual(config.LLM_RETRY_MAX_DELAY, 60.0)
 
 
 if __name__ == "__main__":

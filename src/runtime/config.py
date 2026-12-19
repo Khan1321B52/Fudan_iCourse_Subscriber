@@ -32,7 +32,9 @@ MODEL_PROVIDERS: list[dict] = [
         "base_url_env": "DASHSCOPE_BASE_URL",
         "default_base_url": "https://api-inference.modelscope.cn/v1/",
         "models": [
+            "deepseek-ai/DeepSeek-V4.1-Flash-1017",
             "deepseek-ai/DeepSeek-V4.1-Flash-1214",
+            "deepseek-ai/DeepSeek-V4.1-Flash",
         ],
     },
 ]
@@ -78,12 +80,12 @@ def resolve_model_providers() -> list[dict]:
 
 
 # LLM transient error (429 / 5xx / timeout / connection) exponential backoff retry.
-# LLM_MAX_RETRIES counts retries after the initial attempt (5 => up to 6 attempts total).
-LLM_MAX_RETRIES = max(0, int(os.environ.get("LLM_MAX_RETRIES", "5")))
-LLM_RETRY_BASE_DELAY = max(0.0, float(os.environ.get("LLM_RETRY_BASE_DELAY", "15")))
+# LLM_MAX_RETRIES counts retries after the initial attempt (2 => up to 3 attempts per model).
+LLM_MAX_RETRIES = max(0, int(os.environ.get("LLM_MAX_RETRIES", "2")))
+LLM_RETRY_BASE_DELAY = max(0.0, float(os.environ.get("LLM_RETRY_BASE_DELAY", "10")))
 LLM_RETRY_MAX_DELAY = max(
     LLM_RETRY_BASE_DELAY,
-    float(os.environ.get("LLM_RETRY_MAX_DELAY", "120")),
+    float(os.environ.get("LLM_RETRY_MAX_DELAY", "60")),
 )
 
 
