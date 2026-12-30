@@ -31,24 +31,24 @@ jobs:
       # On manual dispatch we honour the ``branch`` input; for the auto
       # push trigger this resolves to '' and actions/checkout falls back
       # to the triggering ref (i.e. main per the push filter above).
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ inputs.branch || github.ref }}
 
       - name: Setup Pages
-        uses: actions/configure-pages@v5
+        uses: actions/configure-pages@v6
 
       - name: Stage frontend and agent
         run: python scripts/build_frontend.py "${{ runner.temp }}/icourse-pages"
 
       - name: Upload artifact
-        uses: actions/upload-pages-artifact@v3
+        uses: actions/upload-pages-artifact@v5
         with:
           path: ${{ runner.temp }}/icourse-pages
 
       - name: Deploy to GitHub Pages
         id: deployment
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@v5
 
   request-cleanup:
     needs: deploy

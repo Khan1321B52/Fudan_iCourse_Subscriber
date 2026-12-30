@@ -16,16 +16,16 @@ jobs:
     timeout-minutes: 360
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: "3.12"
 
       - name: Cache Python packages
         id: cache-pip
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ${{ env.pythonLocation }}/lib/python*/site-packages
           key: pip-${{ hashFiles('requirements.txt') }}
@@ -40,7 +40,7 @@ jobs:
           sudo apt-get install -y ffmpeg libcairo2
 
       - name: Set up Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: "22"
           cache: "npm"
@@ -50,7 +50,7 @@ jobs:
 
       - name: Cache ASR models
         id: cache-models
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/
@@ -64,12 +64,6 @@ jobs:
           tar xf sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17.tar.bz2
           rm sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17.tar.bz2
           wget -q https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx
-
-      - name: Cache RapidOCR models
-        uses: actions/cache@v4
-        with:
-          path: ~/.cache/rapidocr
-          key: rapidocr-onnx-default-v1
 
       - name: Fetch database from data branch
         run: |

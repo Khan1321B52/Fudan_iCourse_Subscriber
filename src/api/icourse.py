@@ -62,6 +62,7 @@ class ICourseClient:
         self.vpn = vpn_session
         self.base_url = config.ICOURSE_BASE
         self._userinfo = None
+        self.last_catalog_stats: dict | None = None
 
     def get_userinfo(self) -> dict:
         """Get current user info (id, tenant_id, phone, account).
@@ -300,8 +301,13 @@ class ICourseClient:
         """
         import math
 
+        self.last_catalog_stats = None
         out: list[dict] = []
         seen: set[str] = set()
+        raw_fetched = 0
+        duplicates = 0
+        skipped_no_id = 0
+        pages_fetched = 0
 
         # Page 1 — discover total
         result = self.get_course_list(
@@ -310,15 +316,18 @@ class ICourseClient:
         total_expected = result.get("total") or 0
         if not total_expected:
             return out
-        total_pages = max(1, math.ceil(total_expected / per_page))
 
         def _process(page_items):
+            nonlocal raw_fetched, duplicates, skipped_no_id
             for raw in page_items:
+                raw_fetched += 1
                 cid = raw.get("id") or raw.get("course_id")
                 if not cid:
+                    skipped_no_id += 1
                     continue
                 cid = str(cid)
                 if cid in seen:
+                    duplicates += 1
                     continue
                 seen.add(cid)
                 dept = (
@@ -335,6 +344,13 @@ class ICourseClient:
         page_items = result.get("courses", [])
         if not page_items:
             return out
+        effective_per_page = (
+            len(page_items)
+            if len(page_items) < per_page and len(page_items) < total_expected
+            else per_page
+        )
+        total_pages = max(1, math.ceil(total_expected / effective_per_page))
+        pages_fetched += 1
         _process(page_items)
 
         # Remaining pages 2 .. total_pages
@@ -345,8 +361,18 @@ class ICourseClient:
             page_items = result.get("courses", [])
             if not page_items:
                 break
+            pages_fetched += 1
             _process(page_items)
 
+        self.last_catalog_stats = {
+            "expected": total_expected,
+            "raw_fetched": raw_fetched,
+            "unique": len(out),
+            "duplicates": duplicates,
+            "skipped_no_id": skipped_no_id,
+            "pages_fetched": pages_fetched,
+            "total_pages": total_pages,
+        }
         return out
 
     def get_lecture_detail(self, course_id: str, sub_id: str) -> dict:

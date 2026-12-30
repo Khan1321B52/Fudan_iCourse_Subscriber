@@ -307,12 +307,20 @@ class LectureRunner:
         try:
             transcript, segments = self._transcriber.transcribe_tail(
                 handle.path, handle.process, handle.stderr_chunks,
+                stderr_thread=getattr(handle, "stderr_thread", None),
             )
         except NoAudioStreamError as e:
-            self._reporter.info(f"    [SKIP] Video-only (no audio stream): {e}")
-            self._db.update_error(sub_id, "transcribe", str(e))
-            self._db.mark_processed(sub_id)
             self._release_audio(sub_id)
+            if not config.USE_OFFICIAL_TRANSCRIPT:
+                self._reporter.info(
+                    "    Video-only (no audio stream), trying official transcript."
+                )
+                official = self._try_official_transcript(sub_id)
+                if official is not None:
+                    return official
+            self._reporter.info(f"    [SKIP] Video-only (no audio stream): {e}")
+            self._db.mark_processed(sub_id)
+            self._db.clear_error(sub_id)
             return None, None
         except IncompleteAudioError as e:
             # Truncated download (ffmpeg may even exit 0 on a server-side

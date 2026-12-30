@@ -116,10 +116,16 @@ def _enumerate_lectures(client: ICourseClient, db: Database,
             lectures = deduped
 
             known_processed = db.get_processed_sub_ids(course_id)
+            abandoned = db.get_abandoned_sub_ids(course_id)
+            if abandoned:
+                reporter.info(
+                    f"  Skipping {len(abandoned)} lecture(s) that reached max retry errors."
+                )
+            skip_ids = known_processed | abandoned
             new_lectures = [
                 lec for lec in lectures
                 if lec.get("has_playback")
-                and str(lec["sub_id"]) not in known_processed
+                and str(lec["sub_id"]) not in skip_ids
             ]
             unprocessed = db.get_unprocessed_lectures(course_id)
             new_ids = {str(lec["sub_id"]) for lec in new_lectures}
@@ -229,6 +235,31 @@ def _send_email(emailer: Emailer | None, db: Database, reporter: Reporter,
         traceback.print_exc()
 
 
+_CATALOG_MIN_COMPLETENESS = 0.98
+
+
+def _is_catalog_complete(fetched: int, expected: int,
+                         stats: dict | None = None) -> bool:
+    """Return True if a fetched semester catalog is complete enough to store.
+
+    The API's reported ``total`` can slightly exceed the deduplicated row count
+    due to duplicate course IDs or minor server-side drift (e.g. 4329/4333).
+    """
+    if fetched <= 0:
+        return False
+    if expected <= 0 or fetched >= expected:
+        return True
+    if stats:
+        if stats.get("raw_fetched", 0) >= expected:
+            return True
+        pages_fetched = stats.get("pages_fetched")
+        total_pages = stats.get("total_pages")
+        if (pages_fetched is not None and total_pages is not None
+                and pages_fetched < total_pages):
+            return False
+    return (fetched / expected) >= _CATALOG_MIN_COMPLETENESS
+
+
 def _crawl_semester_catalog(client: ICourseClient, db: Database,
                             reporter: Reporter) -> None:
     """Discover semesters on every run and fetch catalogs for new terms.
@@ -270,12 +301,18 @@ def _crawl_semester_catalog(client: ICourseClient, db: Database,
             if not rows:
                 reporter.info(f"  Term {name}: API returned 0 courses, skipping.")
                 continue
-            if len(rows) < expected:
+            stats = getattr(client, "last_catalog_stats", None)
+            if not _is_catalog_complete(len(rows), expected, stats):
                 reporter.info(
                     f"  Term {name}: fetched {len(rows)} of {expected} courses, "
                     "deferring catalog update until the next run."
                 )
                 continue
+            if len(rows) < expected:
+                reporter.info(
+                    f"  Term {name}: fetched {len(rows)} unique of {expected} "
+                    "reported courses (within completeness tolerance), updating catalog."
+                )
             # Pass the human-readable term name (not the API code) to the
             # DB so the frontend displays "2025-20262" instead of "25".
             deleted, upserted = db.upsert_all_courses_for_term(name, rows)
