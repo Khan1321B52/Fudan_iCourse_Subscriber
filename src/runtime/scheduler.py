@@ -131,6 +131,7 @@ class AudioHandle:
     path: str          # disk file ffmpeg writes f32le mono 16 kHz to
     process: subprocess.Popen
     stderr_chunks: list[bytes]
+    stderr_thread: Optional[threading.Thread] = None
 
 
 class _PendingSpawn:
@@ -247,14 +248,16 @@ class AudioDownloader:
                     except Exception:
                         pass
 
-                threading.Thread(
+                stderr_thread = threading.Thread(
                     target=_drain, name=f"audio-stderr-{sub_id}",
                     daemon=True,
-                ).start()
+                )
+                stderr_thread.start()
 
                 handle = AudioHandle(
                     sub_id=sub_id, path=path,
                     process=proc, stderr_chunks=stderr_chunks,
+                    stderr_thread=stderr_thread,
                 )
 
                 # Install the handle — unless release() already removed our

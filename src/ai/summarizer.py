@@ -199,7 +199,12 @@ class Summarizer:
         )
         if not response.choices:
             raise ValueError("API returned empty choices — likely content filter or quota exceeded")
-        result = response.choices[0].message.content
+        message = response.choices[0].message
+        result = message.content if message is not None else None
+        if not result or not result.strip():
+            raise ValueError(
+                "API returned empty content — likely content filter or truncated response"
+            )
         elapsed = time.time() - t0
         # Token usage helps explain run cost — every provider's billing is
         # token-based, and rate-limit decisions key off prompt size much

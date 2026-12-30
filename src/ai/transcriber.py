@@ -571,6 +571,7 @@ class Transcriber:
                         ffmpeg_proc: subprocess.Popen,
                         stderr_chunks: list[bytes],
                         timeout: int = 7200,
+                        stderr_thread: Optional[threading.Thread] = None,
                         ) -> tuple[str, list[dict]]:
         """Read PCM samples from a disk file that ffmpeg is *concurrently* writing.
 
@@ -580,6 +581,9 @@ class Transcriber:
                 know when "no more data ever".  Owned by the caller (Scheduler).
             stderr_chunks: List that the caller's stderr-drain thread appends to.
             timeout: Total seconds before giving up.
+            stderr_thread: Optional daemon thread draining ``ffmpeg_proc.stderr``
+                into ``stderr_chunks``; joined briefly after exit to avoid racing
+                against final stderr lines.
 
         Returns:
             ``(transcript, segments)``.
@@ -595,10 +599,19 @@ class Transcriber:
         t_wait = time.time()
         while not os.path.exists(audio_path):
             if ffmpeg_proc.poll() is not None:
-                stderr_text = b"".join(stderr_chunks).decode(errors="replace")[-500:]
+                if stderr_thread is not None:
+                    stderr_thread.join(timeout=2)
+                if os.path.exists(audio_path):
+                    break
+                stderr_text = b"".join(stderr_chunks).decode(errors="replace")
+                if "does not contain any stream" in stderr_text:
+                    raise NoAudioStreamError(
+                        f"ffmpeg found no audio stream (video-only file).\n"
+                        f"stderr (last 500 chars):\n{stderr_text[-500:]}"
+                    )
                 raise RuntimeError(
                     f"ffmpeg exited (rc={ffmpeg_proc.returncode}) before "
-                    f"writing audio file {audio_path}.\nstderr:\n{stderr_text}"
+                    f"writing audio file {audio_path}.\nstderr:\n{stderr_text[-500:]}"
                 )
             if time.time() - t_wait > 60:
                 raise TimeoutError(
@@ -617,10 +630,15 @@ class Transcriber:
                 # handle already reflects all bytes ffmpeg wrote.
                 return ffmpeg_proc.poll() is not None
 
+            def stderr_provider() -> bytes:
+                if stderr_thread is not None and ffmpeg_proc.poll() is not None:
+                    stderr_thread.join(timeout=2)
+                return b"".join(stderr_chunks)
+
             transcript, segments = self._consume_pcm_stream(
                 read_fn=read_fn,
                 is_eof_fn=is_eof_fn,
-                stderr_provider=lambda: b"".join(stderr_chunks),
+                stderr_provider=stderr_provider,
                 return_code_fn=lambda: ffmpeg_proc.returncode,
                 timeout=timeout,
                 wait_on_empty_sec=0.1,

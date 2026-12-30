@@ -112,16 +112,24 @@ def merge(local_path: str, remote_path: str):
                 WHERE main.lectures.sub_id = l.sub_id
             """)
 
-            # 4) PPT pages: insert local-only rows.  Existing rows are left
-            # untouched — as-is by design: a pre-existing bug left many rows
-            # stuck at 'pending' that are really invalid/dedup results, and
-            # "progressing" them here would resurrect that garbage.  If a
-            # row is already in the remote DB, whatever wrote it owns it.
+            # 4) PPT pages: insert local-only rows, and progress existing
+            # 'pending' remote rows forward when a retry completes OCR/dedup.
+            # Rows already in a terminal status ('done', 'invalid',
+            # 'dedup_dropped', 'failed') are left untouched so stale local
+            # state can never overwrite finalized results.
             conn.execute("""
-                INSERT OR IGNORE INTO main.ppt_pages
+                INSERT INTO main.ppt_pages
                     (sub_id, page_num, created_sec, pptimgurl, text, ocr_status, ocr_at, dhash)
                 SELECT sub_id, page_num, created_sec, pptimgurl, text, ocr_status, ocr_at, dhash
                 FROM local.ppt_pages
+                WHERE true
+                ON CONFLICT(sub_id, page_num) DO UPDATE SET
+                    text       = excluded.text,
+                    ocr_status = excluded.ocr_status,
+                    ocr_at     = excluded.ocr_at,
+                    dhash      = COALESCE(excluded.dhash, ppt_pages.dhash)
+                WHERE ppt_pages.ocr_status = 'pending'
+                  AND excluded.ocr_status != 'pending'
             """)
 
             # 6) all_courses (catalog): upsert local rows into remote.  We take

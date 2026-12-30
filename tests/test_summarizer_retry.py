@@ -120,8 +120,21 @@ class SummarizerRetryTests(unittest.TestCase):
             body={"error": {"message": "Invalid request"}},
         )
         empty_choices = SimpleNamespace(choices=[], usage=None)
+        none_content = SimpleNamespace(
+            choices=[SimpleNamespace(message=SimpleNamespace(content=None))],
+            usage=None,
+        )
+        blank_content = SimpleNamespace(
+            choices=[SimpleNamespace(message=SimpleNamespace(content="   "))],
+            usage=None,
+        )
 
-        for side_effect in ([bad_req] * 2, [empty_choices] * 2):
+        for side_effect in (
+            [bad_req] * 2,
+            [empty_choices] * 2,
+            [none_content] * 2,
+            [blank_content] * 2,
+        ):
             with self.subTest(side_effect=side_effect[0]):
                 with (
                     patch("src.ai.summarizer.OpenAI") as openai_cls,
